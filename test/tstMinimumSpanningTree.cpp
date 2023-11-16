@@ -111,7 +111,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(minimum_spanning_tree, DeviceType,
   using ExecutionSpace = typename DeviceType::execution_space;
   ExecutionSpace exec_space;
 
-  using Point = ArborX::Point<3>;
+  using Point = ArborX::Point<3, double>;
   using WeightedEdge = ArborX::Experimental::WeightedEdge;
 
   { // equidistant points

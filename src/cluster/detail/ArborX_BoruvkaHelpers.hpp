@@ -34,11 +34,12 @@ enum class BoruvkaMode
 constexpr int ROOT_CHAIN_VALUE = -2;
 constexpr int FOLLOW_CHAIN_VALUE = -3;
 
+template <typename Coordinate>
 class DirectedEdge
 {
 public:
   unsigned long long directed_edge = ULLONG_MAX;
-  float weight = KokkosExt::ArithmeticTraits::infinity<float>::value;
+  Coordinate weight = KokkosExt::ArithmeticTraits::infinity<Coordinate>::value;
 
 private:
   static_assert(sizeof(unsigned long long) == 8);
@@ -80,7 +81,8 @@ public:
     return reverse() ? (directed_edge & mask_source) >> source_shift
                      : (directed_edge & mask_target) >> target_shift;
   }
-  KOKKOS_FUNCTION constexpr DirectedEdge(int source, int target, float weight)
+  KOKKOS_FUNCTION constexpr DirectedEdge(int source, int target,
+                                         Coordinate weight)
       : directed_edge{(source < target)
                           ? (mask_source &
                              (static_cast<unsigned long long>(source)
@@ -98,7 +100,8 @@ public:
       , weight{weight}
   {}
   KOKKOS_DEFAULTED_FUNCTION constexpr DirectedEdge() = default;
-  KOKKOS_FUNCTION explicit constexpr operator Experimental::WeightedEdge()
+  KOKKOS_FUNCTION explicit constexpr
+  operator Experimental::WeightedEdge<Coordinate>()
   {
     return {source(), target(), weight};
   }
@@ -166,8 +169,6 @@ struct FindComponentNearestNeighbors
 
   KOKKOS_FUNCTION void operator()(int i) const
   {
-    constexpr auto inf = KokkosExt::ArithmeticTraits::infinity<float>::value;
-
     auto const distance2node = [bounding_volume_i =
                                     HappyTreeFriends::getIndexable(_bvh, i),
                                 &bvh = _bvh](int j) {
@@ -178,6 +179,11 @@ struct FindComponentNearestNeighbors
                        bounding_volume_i,
                        HappyTreeFriends::getInternalBoundingVolume(bvh, j));
     };
+    using Coordinate = typename Radii::value_type;
+    static_assert(std::is_same_v<Coordinate, decltype(distance2node(0))>);
+
+    constexpr auto inf =
+        KokkosExt::ArithmeticTraits::infinity<Coordinate>::value;
 
     auto const component = _labels(i);
     auto const predicate = [label_i = component, &labels = _labels](int j) {
@@ -185,10 +191,10 @@ struct FindComponentNearestNeighbors
     };
     auto const leaf_permutation_i = HappyTreeFriends::getValue(_bvh, i).index;
 
-    DirectedEdge current_best{};
+    DirectedEdge<Coordinate> current_best{};
 
     // Use a reference for shared radii, and a copy otherwise.
-    std::conditional_t<UseSharedRadii, float &, float> radius =
+    std::conditional_t<UseSharedRadii, Coordinate &, Coordinate> radius =
         _radii(component);
 
     constexpr int SENTINEL = -1;
@@ -196,13 +202,13 @@ struct FindComponentNearestNeighbors
     auto *stack_ptr = stack;
     *stack_ptr++ = SENTINEL;
 #if !defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
-    float stack_distance[64];
+    Coordinate stack_distance[64];
     auto *stack_distance_ptr = stack_distance;
     *stack_distance_ptr++ = 0;
 #endif
 
     int node = HappyTreeFriends::getRoot(_bvh);
-    float distance_node = 0;
+    Coordinate distance_node = 0;
 
     // Important! The truncation radius is computed using the provided metric,
     // rather than just assigning the Euclidean distance. This only works for
@@ -216,8 +222,8 @@ struct FindComponentNearestNeighbors
 
       int left_child;
       int right_child;
-      float distance_left = inf;
-      float distance_right = inf;
+      Coordinate distance_left = inf;
+      Coordinate distance_right = inf;
 
       // Note it is <= instead of < when comparing with radius here and below.
       // The reason is that in Boruvka it matters which of the equidistant
@@ -237,11 +243,12 @@ struct FindComponentNearestNeighbors
         {
           if (HappyTreeFriends::isLeaf(_bvh, left_child))
           {
-            float const candidate_dist =
+            auto const candidate_dist =
                 _metric(leaf_permutation_i,
                         HappyTreeFriends::getValue(_bvh, left_child).index,
                         distance_left);
-            DirectedEdge const candidate_edge{i, left_child, candidate_dist};
+            DirectedEdge<Coordinate> const candidate_edge{i, left_child,
+                                                          candidate_dist};
             if (candidate_edge < current_best)
             {
               current_best = candidate_edge;
@@ -262,11 +269,12 @@ struct FindComponentNearestNeighbors
         {
           if (HappyTreeFriends::isLeaf(_bvh, right_child))
           {
-            float const candidate_dist =
+            auto const candidate_dist =
                 _metric(leaf_permutation_i,
                         HappyTreeFriends::getValue(_bvh, right_child).index,
                         distance_right);
-            DirectedEdge const candidate_edge{i, right_child, candidate_dist};
+            DirectedEdge<Coordinate> const candidate_edge{i, right_child,
+                                                          candidate_dist};
             if (candidate_edge < current_best)
             {
               current_best = candidate_edge;
@@ -453,6 +461,7 @@ struct UpdateComponentsAndEdges
 
     // append new edge at the "end" of the array (akin to
     // std::vector::push_back)
+    using Coordinate = decltype(_out_edges(i).weight);
     auto const edge = static_cast<Experimental::WeightedEdge>(_out_edges(i));
     auto const back =
         Kokkos::atomic_fetch_inc(&_num_edges()); // atomic post-increment
@@ -568,13 +577,14 @@ void computeParentsAndReorderEdges(
   // The main reason for using long long values is the performance when
   // compared with sorting pairs. The second reason is that Kokkos's BinSort
   // does not support custom comparison operators.
-  static_assert(sizeof(long long) >= sizeof(int) + sizeof(float));
+  if (sizeof(long long) >= sizeof(int) + sizeof(Coordinate))
+    static_assert(sizeof(long long) >= sizeof(int) + sizeof(float));
   Kokkos::View<long long *, MemorySpace> keys(
       Kokkos::view_alloc(space, Kokkos::WithoutInitializing,
                          "ArborX::MST::keys"),
       num_edges);
 
-  constexpr int shift = sizeof(int) * CHAR_BIT;
+  constexpr int shift = sizeof(Coordinate) * CHAR_BIT;
 
   Kokkos::parallel_for(
       "ArborX::MST::compute_sided_alpha_parents",

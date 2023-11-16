@@ -58,6 +58,8 @@ struct MinimumSpanningTree
     using Point = typename Points::value_type;
     static_assert(GeometryTraits::is_point_v<Point>);
 
+    using Coordinate = GeometryTraits::coordinate_type_t<Point>;
+
     Points points{primitives}; // NOLINT
 
     auto const n = points.size();
@@ -69,7 +71,7 @@ struct MinimumSpanningTree
     if (k > 1)
     {
       Kokkos::Profiling::pushRegion("ArborX::MST::compute_core_distances");
-      Kokkos::View<float *, MemorySpace> core_distances(
+      Kokkos::View<Coordinate *, MemorySpace> core_distances(
           "ArborX::MST::core_distances", n);
       bvh.query(
           space,
@@ -106,6 +108,8 @@ private:
                  Metric const &metric)
   {
     namespace KokkosExt = ArborX::Details::KokkosExt;
+    using Coordinate =
+        GeometryTraits::coordinate_type_t<typename BVH::bounding_volume_type>;
 
     auto const n = bvh.size();
     Kokkos::View<int *, MemorySpace> tree_parents(
@@ -128,18 +132,18 @@ private:
                            "ArborX::MST::component_out_edges"),
         n);
 
-    Kokkos::View<float *, MemorySpace> weights(
+    Kokkos::View<Coordinate *, MemorySpace> weights(
         Kokkos::view_alloc(space, Kokkos::WithoutInitializing,
                            "ArborX::MST::weights"),
         n);
 
-    Kokkos::View<float *, MemorySpace> radii(
+    Kokkos::View<Coordinate *, MemorySpace> radii(
         Kokkos::view_alloc(space, Kokkos::WithoutInitializing,
                            "ArborX::MST::radii"),
         n);
 
-    Kokkos::View<float *, MemorySpace> lower_bounds("ArborX::MST::lower_bounds",
-                                                    0);
+    Kokkos::View<Coordinate *, MemorySpace> lower_bounds(
+        "ArborX::MST::lower_bounds", 0);
 
     constexpr bool use_lower_bounds =
 #ifdef KOKKOS_ENABLE_SERIAL
@@ -198,7 +202,8 @@ private:
       // Propagate leaf node labels to internal nodes
       Details::reduceLabels(space, tree_parents, labels);
 
-      constexpr auto inf = KokkosExt::ArithmeticTraits::infinity<float>::value;
+      constexpr auto inf =
+          KokkosExt::ArithmeticTraits::infinity<Coordinate>::value;
       constexpr Details::DirectedEdge uninitialized_edge;
       Kokkos::deep_copy(space, component_out_edges, uninitialized_edge);
       Kokkos::deep_copy(space, weights, inf);

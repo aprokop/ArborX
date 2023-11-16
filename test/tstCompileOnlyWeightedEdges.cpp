@@ -18,6 +18,9 @@ KOKKOS_FUNCTION constexpr bool test_directed_edges()
 {
   using namespace ArborX::Details;
 
+  using Coordinate = float;
+  using DirectedEdge = ArborX::Details::DirectedEdge<Coordinate>;
+
   static_assert(DirectedEdge{0, 1, 2.f}.weight == 2.f);
   static_assert(DirectedEdge{0, 1, 2.f}.source() == 0);
   static_assert(DirectedEdge{0, 1, 2.f}.target() == 1);
@@ -26,7 +29,7 @@ KOKKOS_FUNCTION constexpr bool test_directed_edges()
   static_assert(DirectedEdge{6, 5, 4.f}.source() == 6);
   static_assert(DirectedEdge{6, 5, 4.f}.target() == 5);
 
-  constexpr auto inf = KokkosExt::ArithmeticTraits::infinity<float>::value;
+  constexpr auto inf = KokkosExt::ArithmeticTraits::infinity<Coordinate>::value;
   static_assert(DirectedEdge{}.weight == inf);
   static_assert(DirectedEdge{}.source() == INT_MAX);
   static_assert(DirectedEdge{}.target() == INT_MAX);
