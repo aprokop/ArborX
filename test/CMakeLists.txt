@@ -81,6 +81,14 @@ target_link_libraries(ArborX_Test_Geometry.exe PRIVATE ArborX Boost::unit_test_f
 target_include_directories(ArborX_Test_Geometry.exe PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_test(NAME ArborX_Test_Geometry COMMAND ArborX_Test_Geometry.exe)
 
+add_executable(ArborX_Test_ConvexHullDelaunay.exe
+  tstConvexHullDelaunay.cpp
+  utf_main.cpp
+)
+target_link_libraries(ArborX_Test_ConvexHullDelaunay.exe PRIVATE ArborX Boost::unit_test_framework Boost::dynamic_linking)
+target_include_directories(ArborX_Test_ConvexHullDelaunay.exe PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+add_test(NAME ArborX_Test_ConvexHullDelaunay COMMAND ArborX_Test_ConvexHullDelaunay.exe)
+
 set(ARBORX_TEST_QUERY_TREE_SOURCES)
 foreach(_test Callbacks Degenerate ManufacturedSolution ComparisonWithBoost)
   foreach (_precision float double)

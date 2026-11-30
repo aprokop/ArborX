@@ -1,7 +1,22 @@
+/****************************************************************************
+ * Copyright (c) 2026, ArborX authors                                       *
+ * All rights reserved.                                                     *
+ *                                                                          *
+ * This file is part of the ArborX library. ArborX is                       *
+ * distributed under a BSD 3-clause license. For the licensing terms see    *
+ * the LICENSE file in the top-level directory.                             *
+ *                                                                          *
+ * SPDX-License-Identifier: BSD-3-Clause                                    *
+ ****************************************************************************/
+
 #pragma once
 
 #include <ArborX_Box.hpp>
+#include <ArborX_GeometryTraits.hpp>
 #include <ArborX_Point.hpp>
+#include <algorithms/ArborX_Distance.hpp>
+#include <algorithms/ArborX_Expand.hpp>
+#include <algorithms/ArborX_Reducer.hpp>
 #include <Kokkos_Core.hpp>
 #include <climits>
 
@@ -12,14 +27,6 @@ KOKKOS_INLINE_FUNCTION Real cross2d(Point<2, Real> const &o,
                                     Point<2, Real> const &a,
                                     Point<2, Real> const &b) {
   return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-}
-
-template <typename Real>
-KOKKOS_INLINE_FUNCTION Real dist_sq(Point<2, Real> const &a,
-                                    Point<2, Real> const &b) {
-  Real dx = a[0] - b[0];
-  Real dy = a[1] - b[1];
-  return dx * dx + dy * dy;
 }
 
 template <typename Real>
@@ -35,65 +42,36 @@ KOKKOS_INLINE_FUNCTION Real in_circle(Point<2, Real> const &a,
          (cx * cx + cy * cy) * (ax * by - bx * ay);
 }
 
-// Custom reducer wrapping ArborX::Box<2, Real>
-template <typename Real>
-struct Box2DReducer {
-  using reducer = Box2DReducer;
-  using value_type = Box<2, Real>;
-  using result_view_type =
-      Kokkos::View<value_type, Kokkos::HostSpace,
-                   Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
-
-  value_type *value;
-  KOKKOS_INLINE_FUNCTION Box2DReducer(value_type &val) : value(&val) {}
-
-  KOKKOS_INLINE_FUNCTION void join(value_type &dst,
-                                   value_type const &src) const {
-    Details::expand(dst, src);
-  }
-
-  KOKKOS_INLINE_FUNCTION void init(value_type &val) const {
-    val = Box<2, Real>{};
-  }
-
-  KOKKOS_INLINE_FUNCTION value_type &reference() const { return *value; }
-  KOKKOS_INLINE_FUNCTION bool references_scalar() const { return true; }
-};
-
-template <typename Real>
-struct LeftmostVal {
-  Point<2, Real> pt;
-  int idx;
-};
-
-template <typename Real>
+template <class PtsView>
 struct LeftmostReducer {
   using reducer = LeftmostReducer;
-  using value_type = LeftmostVal<Real>;
+  using value_type = int;
   using result_view_type =
       Kokkos::View<value_type, Kokkos::HostSpace,
                    Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
 
   value_type *value;
-  Real tol_x;
-  KOKKOS_INLINE_FUNCTION LeftmostReducer(value_type &val, Real tx)
-      : value(&val), tol_x(tx) {}
+  PtsView pts;
+  KOKKOS_INLINE_FUNCTION LeftmostReducer(value_type &val, PtsView const &pts_)
+      : value(&val), pts(pts_) {}
+
+  KOKKOS_INLINE_FUNCTION static bool better(PtsView const &pts, int candidate,
+                                            int current) {
+    auto const a = pts(candidate);
+    auto const b = pts(current);
+    return a[0] < b[0] ||
+           (a[0] == b[0] &&
+            (a[1] < b[1] || (a[1] == b[1] && candidate < current)));
+  }
 
   KOKKOS_INLINE_FUNCTION void join(value_type &dst,
                                    value_type const &src) const {
-    if (src.idx == -1) return;
-    if (dst.idx == -1 || src.pt[0] < dst.pt[0] - tol_x ||
-        (Kokkos::abs(src.pt[0] - dst.pt[0]) <= tol_x &&
-         src.pt[1] < dst.pt[1])) {
+    if (src != -1 && (dst == -1 || better(pts, src, dst))) {
       dst = src;
     }
   }
 
-  KOKKOS_INLINE_FUNCTION void init(value_type &val) const {
-    val.pt = Point<2, Real>{Kokkos::Experimental::finite_max_v<Real>,
-                            Kokkos::Experimental::finite_max_v<Real>};
-    val.idx = -1;
-  }
+  KOKKOS_INLINE_FUNCTION void init(value_type &val) const { val = -1; }
 
   KOKKOS_INLINE_FUNCTION value_type &reference() const { return *value; }
   KOKKOS_INLINE_FUNCTION bool references_scalar() const { return true; }
@@ -110,26 +88,26 @@ struct NextVertexReducer {
   value_type *value;
   PtsView pts;
   int p;
-  Real eps_cross;
 
   KOKKOS_INLINE_FUNCTION NextVertexReducer(value_type &val, PtsView const &pts_,
-                                           int p_, Real eps_c)
-      : value(&val), pts(pts_), p(p_), eps_cross(eps_c) {}
+                                           int p_)
+      : value(&val), pts(pts_), p(p_) {}
+
+  KOKKOS_INLINE_FUNCTION static bool better(PtsView const &pts, int p,
+                                            int candidate, int current) {
+    auto const origin = pts(p);
+    Real const c = cross2d(origin, pts(current), pts(candidate));
+    if (c != Real(0)) return c < Real(0);
+    Real const candidate_dist = ArborX::distance(origin, pts(candidate));
+    Real const current_dist = ArborX::distance(origin, pts(current));
+    return candidate_dist > current_dist ||
+           (candidate_dist == current_dist && candidate < current);
+  }
 
   KOKKOS_INLINE_FUNCTION void join(value_type &dst,
                                    value_type const &src) const {
-    if (src == -1) return;
-    if (dst == -1) {
-      dst = src;
-      return;
-    }
-    auto pt_p = pts(p);
-    auto pt_dst = pts(dst);
-    auto pt_src = pts(src);
-    Real c = cross2d(pt_p, pt_dst, pt_src);
-    if (c < -eps_cross ||
-        (Kokkos::abs(c) <= eps_cross &&
-         dist_sq(pt_p, pt_src) > dist_sq(pt_p, pt_dst))) {
+    if (src != -1 &&
+        (dst == -1 || better(pts, p, src, dst))) {
       dst = src;
     }
   }
@@ -144,7 +122,8 @@ struct NextVertexReducer {
 // =============================================================================
 struct TeamVectorConvexHull {
   template <class MemberType, class PtsView, class HullView, class IndexView,
-            typename Real = typename PtsView::value_type::value_type>
+            typename Real = GeometryTraits::coordinate_type_t<
+                typename PtsView::value_type>>
   KOKKOS_INLINE_FUNCTION static void invoke(MemberType const &member,
                                             PtsView const &pts, int n,
                                             HullView const &hull,
@@ -159,13 +138,11 @@ struct TeamVectorConvexHull {
     Kokkos::parallel_reduce(
         Kokkos::TeamVectorRange(member, n),
         [&](int i, Box<2, Real> &upd) { Details::expand(upd, pts(i)); },
-        Box2DReducer<Real>(bbox));
+        Details::GeometryReducer<Box<2, Real>>(bbox));
 
-    Real dx = bbox.maxCorner()[0] - bbox.minCorner()[0];
-    Real dy = bbox.maxCorner()[1] - bbox.minCorner()[1];
-    Real diag_sq = dx * dx + dy * dy;
+    Real const diag = ArborX::distance(bbox.minCorner(), bbox.maxCorner());
 
-    if (diag_sq <= Real(0)) {
+    if (diag <= Real(0)) {
       Kokkos::single(Kokkos::PerTeam(member), [&]() {
         hull(0) = pts(0);
         hull_indices(0) = 0;
@@ -175,26 +152,17 @@ struct TeamVectorConvexHull {
       return;
     }
 
-    Real diag = Kokkos::sqrt(diag_sq);
-    Real eps_x = rel_tol * diag;
-    Real eps_dist_sq = rel_tol * rel_tol * diag_sq;
-    Real eps_cross = rel_tol * diag_sq;
-
+    Real const eps_dist = rel_tol * diag;
     // 2. Find leftmost starting vertex across TeamVectorRange
-    LeftmostVal<Real> start_val;
+    int leftmost = -1;
     Kokkos::parallel_reduce(
         Kokkos::TeamVectorRange(member, n),
-        [&](int i, LeftmostVal<Real> &upd) {
-          auto pt = pts(i);
-          if (upd.idx == -1 || pt[0] < upd.pt[0] - eps_x ||
-              (Kokkos::abs(pt[0] - upd.pt[0]) <= eps_x &&
-               pt[1] < upd.pt[1])) {
-            upd = LeftmostVal<Real>{pt, i};
-          }
+        [&](int i, int &upd) {
+          if (upd == -1 || LeftmostReducer<PtsView>::better(pts, i, upd))
+            upd = i;
         },
-        LeftmostReducer<Real>(start_val, eps_x));
+        LeftmostReducer<PtsView>(leftmost, pts));
 
-    int leftmost = start_val.idx;
     int p = leftmost;
 
     // 3. Wrap counter-clockwise and record both coordinates and original index
@@ -211,19 +179,13 @@ struct TeamVectorConvexHull {
       Kokkos::parallel_reduce(
           Kokkos::TeamVectorRange(member, n),
           [&](int i, int &best_q) {
-            if (i == p || dist_sq(pt_p, pts(i)) <= eps_dist_sq) return;
-            if (best_q == -1) {
-              best_q = i;
-              return;
-            }
-            Real c = cross2d(pt_p, pts(best_q), pts(i));
-            if (c < -eps_cross ||
-                (Kokkos::abs(c) <= eps_cross &&
-                 dist_sq(pt_p, pts(i)) > dist_sq(pt_p, pts(best_q)))) {
+            if (i == p || ArborX::distance(pt_p, pts(i)) <= eps_dist) return;
+            if (best_q == -1 ||
+                NextVertexReducer<PtsView, Real>::better(pts, p, i, best_q)) {
               best_q = i;
             }
           },
-          NextVertexReducer<PtsView, Real>(next_q, pts, p, eps_cross));
+          NextVertexReducer<PtsView, Real>(next_q, pts, p));
 
       if (next_q == -1) break;
       p = next_q;
@@ -238,11 +200,12 @@ struct TeamVectorConvexHull {
 // =============================================================================
 struct TeamVectorDelaunay {
   KOKKOS_INLINE_FUNCTION static int workspace_int_size(int max_h) {
-    return 3 * max_h; // prev, next, active
+    return 2 * max_h; // prev, next
   }
 
   template <class MemberType, class HullView, class TriView, class WorkIntView,
-            typename Real = typename HullView::value_type::value_type>
+            typename Real = GeometryTraits::coordinate_type_t<
+                typename HullView::value_type>>
   KOKKOS_INLINE_FUNCTION static void invoke(MemberType const &member,
                                             HullView const &hull, int h_count,
                                             TriView const &tris, int &tri_count,
@@ -255,7 +218,7 @@ struct TeamVectorDelaunay {
     Kokkos::parallel_reduce(
         Kokkos::TeamVectorRange(member, h_count),
         [&](int i, Box<2, Real> &upd) { Details::expand(upd, hull(i)); },
-        Box2DReducer<Real>(bbox));
+        Details::GeometryReducer<Box<2, Real>>(bbox));
 
     Real dx = bbox.maxCorner()[0] - bbox.minCorner()[0];
     Real dy = bbox.maxCorner()[1] - bbox.minCorner()[1];
@@ -265,13 +228,10 @@ struct TeamVectorDelaunay {
     auto prev = Kokkos::subview(work_int, Kokkos::make_pair(0, h_count));
     auto next =
         Kokkos::subview(work_int, Kokkos::make_pair(h_count, 2 * h_count));
-    auto active =
-        Kokkos::subview(work_int, Kokkos::make_pair(2 * h_count, 3 * h_count));
 
     Kokkos::parallel_for(Kokkos::TeamVectorRange(member, h_count), [&](int i) {
       prev(i) = (i - 1 + h_count) % h_count;
       next(i) = (i + 1) % h_count;
-      active(i) = 1;
     });
     member.team_barrier();
 
@@ -282,7 +242,7 @@ struct TeamVectorDelaunay {
       Kokkos::parallel_reduce(
           Kokkos::TeamThreadRange(member, h_count),
           [&](int i, int &min_ear) {
-            if (!active(i)) return;
+            if (prev(i) == -1) return;
             int vp = prev(i);
             int vn = next(i);
             auto pt_vp = hull(vp);
@@ -293,7 +253,7 @@ struct TeamVectorDelaunay {
             Kokkos::parallel_reduce(
                 Kokkos::ThreadVectorRange(member, h_count),
                 [&](int k, int &v_sum) {
-                  if (active(k) && k != vp && k != i && k != vn) {
+                  if (k != vp && k != i && k != vn) {
                     if (in_circle(pt_vp, pt_i, pt_vn, hull(k)) > eps_incircle) {
                       v_sum += 1;
                     }
@@ -311,7 +271,7 @@ struct TeamVectorDelaunay {
         Kokkos::parallel_reduce(
             Kokkos::TeamVectorRange(member, h_count),
             [&](int i, int &min_act) {
-              if (active(i) && i < min_act) min_act = i;
+              if (prev(i) != -1 && i < min_act) min_act = i;
             },
             Kokkos::Min<int>(ear_idx));
       }
@@ -320,9 +280,9 @@ struct TeamVectorDelaunay {
         int vp = prev(ear_idx);
         int vn = next(ear_idx);
         tris(tri_count) = Kokkos::Array<int, 3>{vp, ear_idx, vn};
-        active(ear_idx) = 0;
         next(vp) = vn;
         prev(vn) = vp;
+        prev(ear_idx) = -1;
       });
 
       tri_count++;
@@ -334,7 +294,7 @@ struct TeamVectorDelaunay {
     Kokkos::parallel_reduce(
         Kokkos::TeamVectorRange(member, h_count),
         [&](int i, int &min_act) {
-          if (active(i) && i < min_act) min_act = i;
+          if (prev(i) != -1 && i < min_act) min_act = i;
         },
         Kokkos::Min<int>(last_v));
 
