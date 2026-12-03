@@ -70,6 +70,7 @@ add_executable(ArborX_Test_Geometry.exe
   tstGeometryBarycentricCoordinates.cpp
   tstGeometryCentroid.cpp
   tstGeometryClosestPoint.cpp
+  tstGeometryConvexHull.cpp
   tstGeometryDistance.cpp
   tstGeometryExpand.cpp
   tstGeometryIntersects.cpp
