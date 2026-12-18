@@ -182,8 +182,22 @@ private:
 
   size_type _size{0};
   bounding_volume_type _bounds;
+#if KOKKOS_VERSION_GREATER_EQUAL(5, 2, 0)
+  using index_type = int32_t;
+  Kokkos::View<
+      leaf_node_type, Kokkos::extents<index_type, Kokkos::dynamic_extent>,
+      typename Kokkos::View<leaf_node_type *, MemorySpace>::layout_type,
+      Kokkos::Experimental::Accessor<leaf_node_type, MemorySpace>>
+      _leaf_nodes;
+  Kokkos::View<
+      internal_node_type, Kokkos::extents<index_type, Kokkos::dynamic_extent>,
+      typename Kokkos::View<internal_node_type *, MemorySpace>::layout_type,
+      Kokkos::Experimental::Accessor<internal_node_type, MemorySpace>>
+      _internal_nodes;
+#else
   Kokkos::View<leaf_node_type *, MemorySpace> _leaf_nodes;
   Kokkos::View<internal_node_type *, MemorySpace> _internal_nodes;
+#endif
   IndexableGetter _indexable_getter;
 };
 
