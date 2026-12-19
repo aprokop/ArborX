@@ -23,53 +23,8 @@
 namespace ArborX
 {
 
-namespace Experimental
-{
-
-// Constrained callback is a callback that a user promises to:
-// - be not pure (i.e., allow output argument in the signature)
-// - be allowed to be called on non-final results
-// - produce exactly one result for each match
-template <class Callback>
-struct ConstrainedDistributedNearestCallback
-{
-  Callback _callback;
-
-  template <class... Args>
-  KOKKOS_FUNCTION void operator()(Args &&...args) const
-  {
-    _callback((Args &&)args...);
-  }
-};
-
-template <class Callback>
-auto declare_callback_constrained(Callback const &callback)
-{
-  return ConstrainedDistributedNearestCallback<Callback>{callback};
-}
-
-} // namespace Experimental
-
 namespace Details
 {
-
-template <class Callback>
-struct is_constrained_callback : std::false_type
-{};
-template <class Callback>
-struct is_constrained_callback<
-    Experimental::ConstrainedDistributedNearestCallback<Callback>>
-    : std::true_type
-{};
-// We need DefaultCallback specialization for the case without a user-provided
-// callback and using APIv2
-template <>
-struct is_constrained_callback<DefaultCallback> : std::true_type
-{};
-
-template <class Callback>
-inline constexpr bool is_constrained_callback_v =
-    is_constrained_callback<Callback>::value;
 
 template <class Predicates, class Distances>
 struct WithinDistanceFromPredicates

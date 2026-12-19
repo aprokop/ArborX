@@ -21,6 +21,33 @@
 namespace ArborX
 {
 
+namespace Experimental
+{
+
+// Constrained callback is a callback that a user promises to:
+// - be not pure (i.e., allow output argument in the signature)
+// - be allowed to be called on non-final results
+// - produce exactly one result for each match
+template <class Callback>
+struct ConstrainedNearestCallback
+{
+  Callback _callback;
+
+  template <class... Args>
+  KOKKOS_FUNCTION void operator()(Args &&...args) const
+  {
+    _callback((Args &&)args...);
+  }
+};
+
+template <class Callback>
+auto declare_callback_constrained(Callback const &callback)
+{
+  return ConstrainedNearestCallback<Callback>{callback};
+}
+
+} // namespace Experimental
+
 enum class CallbackTreeTraversalControl
 {
   early_exit,
@@ -42,6 +69,21 @@ struct DefaultCallback
     out(value);
   }
 };
+
+template <class Callback>
+struct is_constrained_callback : std::false_type
+{};
+template <>
+struct is_constrained_callback<DefaultCallback> : std::true_type
+{};
+template <class Callback>
+struct is_constrained_callback<
+    Experimental::ConstrainedNearestCallback<Callback>> : std::true_type
+{};
+
+template <class Callback>
+inline constexpr bool is_constrained_callback_v =
+    is_constrained_callback<Callback>::value;
 
 // archetypal alias for a 'tag' type member in user callbacks
 template <typename Callback>
