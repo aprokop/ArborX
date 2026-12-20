@@ -98,6 +98,17 @@ Defined in header `<ArborX_LinearBVH.hpp> <https://github.com/arborx/ArborX/blob
                                 Predicates const &predicates, \
                                 Callback const &callback, \
                                 Values &values, Offsets &offsets) const
+                     template <typename ExecutionSpace, typename Predicates, \
+                               typename Values> \
+                     void query(ExecutionSpace const &space, \
+                                Predicates const &predicates, \
+                                Values &values) const
+                     template <typename ExecutionSpace, typename Predicates, \
+                               typename Callback, typename Values> \
+                     void query(ExecutionSpace const &space, \
+                                Predicates const &predicates, \
+                                Callback const &callback, \
+                                Values &values) const
 
       Find the values that satisfy the predicates.
 
@@ -108,6 +119,10 @@ Defined in header `<ArborX_LinearBVH.hpp> <https://github.com/arborx/ArborX/blob
         The callback is an *output callback*, see
         :doc:`/API-Reference/Callbacks` for how results are stored and for the
         number of times it may be invoked.
+      * The fourth and fifth overloads are constrained to nearest predicates
+        and store results in a rank-1 (only for $k=1$) or rank-2 ``values``
+        view. The callback overload requires a callback declared with
+        :cpp:func:`Experimental::declare_callback_constrained`.
 
       For spatial predicates, the call finds all the values whose indexable
       meets the predicate.
@@ -139,6 +154,20 @@ Defined in header `<ArborX_LinearBVH.hpp> <https://github.com/arborx/ArborX/blob
       number of results.
       The views are resized as needed.
 
+      For the fourth and fifth overloads, all nearest predicates must request
+      the same ``k``. If their ``k`` values differ, the query aborts. A rank-1
+      ``values`` view is supported only when ``k == 1``; its extent is the
+      number of predicates, and ``values(i)`` stores the result for predicate
+      ``i``. A rank-2 view has extents ``(number of predicates, k)``; row ``i``
+      stores the results for predicate ``i``. A rank-2 view with a static
+      second extent is supported when that extent equals ``k``.
+
+      For rank-2 output, ``k == 0`` resizes ``values`` to ``(number of
+      predicates, 0)``. With no predicates, rank-2 output is resized to
+      ``(0, 0)`` and rank-1 output to extent zero. A static second extent must
+      also match these shapes, so a nonzero static extent cannot be used for
+      empty predicates or ``k == 0``.
+
       :param space: The execution space in which to run the query.
       :param predicates: The predicates to check against the values.
       :param callback: A function object invoked when a value satisfies a
@@ -147,6 +176,7 @@ Defined in header `<ArborX_LinearBVH.hpp> <https://github.com/arborx/ArborX/blob
          is passed, the entries it outputs.
       :param offsets: The position in ``values`` of the first entry of each
          predicate.
+      :param policy: Traversal options, including whether to sort predicates.
 
    The requirements and costs below apply to all the overloads of ``query()``.
 
