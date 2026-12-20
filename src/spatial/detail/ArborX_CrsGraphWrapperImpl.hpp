@@ -20,7 +20,6 @@
 #include <detail/ArborX_Predicates.hpp>
 #include <detail/ArborX_SpaceFillingCurves.hpp>
 #include <detail/ArborX_TraversalPolicy.hpp>
-#include <kokkos_ext/ArborX_KokkosExtStdAlgorithms.hpp>
 #include <kokkos_ext/ArborX_KokkosExtViewHelpers.hpp>
 
 #include <Kokkos_Profiling_ScopedRegion.hpp>
@@ -54,6 +53,40 @@ struct FirstPassNoBufferOptimizationTag
 {};
 struct SecondPassTag
 {};
+
+template <typename Callback, typename Output, typename Counts>
+struct Nearest2DWrapper
+{
+  Callback _callback;
+  Output _out;
+  Counts _counts;
+  int k;
+
+  using ValueType = typename Output::value_type;
+
+  template <typename Predicate, typename Value>
+  KOKKOS_FUNCTION void operator()(Predicate const &predicate,
+                                  Value const &value) const
+  {
+    auto const predicate_index = getData(predicate);
+    auto const &raw_predicate = getPredicate(predicate);
+    _callback(raw_predicate, value, [&](ValueType const &v) {
+      auto count = Kokkos::atomic_fetch_inc(&_counts(predicate_index));
+      if (count > k)
+        Kokkos::abort("ArborX::BVH::query::nearest2d must return at most k "
+                      "values per query");
+      if constexpr (Output::rank() == 1)
+      {
+        KOKKOS_ASSERT(count == 0);
+        _out(predicate_index) = v;
+      }
+      else
+      {
+        _out(predicate_index, count) = v;
+      }
+    });
+  }
+};
 
 template <typename PassTag, typename Callback, typename OutputView,
           typename CountView, typename PermutedOffset>

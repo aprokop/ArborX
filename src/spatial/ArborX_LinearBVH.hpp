@@ -123,6 +123,27 @@ public:
           policy);
   }
 
+  template <typename ExecutionSpace, typename UserPredicates, typename Callback,
+            typename Values>
+    requires(Kokkos::is_view_v<std::remove_cvref_t<Values>> &&
+             (Values::rank() == 1 || Values::rank() == 2) &&
+             Details::is_constrained_callback_v<Callback>)
+  void query(ExecutionSpace const &space, UserPredicates const &user_predicates,
+             Callback const &callback, Values &values,
+             Experimental::TraversalPolicy const &policy =
+                 Experimental::TraversalPolicy()) const;
+
+  template <typename ExecutionSpace, typename UserPredicates, typename Values>
+    requires(Kokkos::is_view_v<std::remove_cvref_t<Values>> &&
+             (Values::rank() == 1 || Values::rank() == 2))
+  void query(ExecutionSpace const &space, UserPredicates const &user_predicates,
+             Values &values,
+             Experimental::TraversalPolicy const &policy =
+                 Experimental::TraversalPolicy()) const
+  {
+    query(space, user_predicates, Details::DefaultCallback{}, values, policy);
+  }
+
   template <typename Predicate, typename Callback>
   KOKKOS_FUNCTION void query(Experimental::PerThread,
                              Predicate const &predicate,
@@ -352,6 +373,118 @@ void BoundingVolumeHierarchy<
   else
   {
     Details::traverse(space, *this, predicates, callback);
+  }
+}
+
+template <typename MemorySpace, typename Value, typename IndexableGetter,
+          typename BoundingVolume>
+template <typename ExecutionSpace, typename UserPredicates, typename Callback,
+          typename Values>
+  requires(Kokkos::is_view_v<std::remove_cvref_t<Values>> &&
+           (Values::rank() == 1 || Values::rank() == 2) &&
+           Details::is_constrained_callback_v<Callback>)
+void BoundingVolumeHierarchy<
+    MemorySpace, Value, IndexableGetter,
+    BoundingVolume>::query(ExecutionSpace const &space,
+                           UserPredicates const &user_predicates,
+                           Callback const &callback, Values &values,
+                           Experimental::TraversalPolicy const &policy) const
+{
+  static_assert(
+      Details::KokkosExt::is_accessible_from_v<MemorySpace, ExecutionSpace>);
+  Details::check_valid_access_traits(user_predicates,
+                                     Details::CheckReturnTypeTag{});
+  Details::check_valid_callback<value_type>(callback, user_predicates, values);
+
+  using Predicates = Details::AccessValues<UserPredicates>;
+  static_assert(
+      Details::KokkosExt::is_accessible_from_v<Predicates, ExecutionSpace>,
+      "Predicates must be accessible from the execution space");
+  Predicates predicates{user_predicates}; // NOLINT
+
+  static_assert(
+      Details::KokkosExt::is_accessible_from_v<Values, ExecutionSpace>,
+      "Values must be accessible from the execution space");
+
+  using Tag = typename Predicates::value_type::Tag;
+  static_assert(std::same_as<Tag, Details::NearestPredicateTag>);
+
+  std::string prefix = "ArborX::BVH::query::nearest2d";
+  Kokkos::Profiling::ScopedRegion guard(prefix);
+  prefix += "::";
+
+  if (empty() || predicates.size() == 0)
+  {
+    Kokkos::resize(Kokkos::view_alloc(space, Kokkos::WithoutInitializing),
+                   values, predicates.size(), 0);
+    return;
+  }
+
+  auto const n = predicates.size();
+
+  int min_k;
+  int max_k;
+  Kokkos::parallel_reduce(
+      prefix + "minmax_k", Kokkos::RangePolicy(space, 0, n),
+      KOKKOS_LAMBDA(int i, int &min_update, int &max_update) {
+        int const k = getK(predicates(i));
+        if (k < min_update)
+          min_update = k;
+        if (k > max_update)
+          max_update = k;
+      },
+      Kokkos::Min<int>(min_k), Kokkos::Max<int>(max_k));
+  if (min_k != max_k)
+    Kokkos::abort("ArborX::BVH::query::nearest2D: all nearest predicates must "
+                  "have the same k");
+
+  int const k = min_k;
+  if (k == 1 && Values::rank() == 1)
+    Kokkos::resize(Kokkos::view_alloc(space, Kokkos::WithoutInitializing),
+                   values, n);
+  else
+    Kokkos::resize(Kokkos::view_alloc(space, Kokkos::WithoutInitializing),
+                   values, n, k);
+
+  Kokkos::View<int *, MemorySpace> counts(
+      Kokkos::view_alloc(space, "ArborX::BVH::query::nearest2d::counts"), n);
+  Details::Nearest2DWrapper<Callback, Values, decltype(counts)>
+      wrapped_callback{callback, values, counts, k};
+  auto predicates_with_indices = Experimental::attach_indices<int>(predicates);
+  if (policy._sort_predicates)
+  {
+    Kokkos::Profiling::pushRegion(prefix + "::compute_permutation");
+    using Details::expand;
+    Box<GeometryTraits::dimension_v<bounding_volume_type>,
+        typename GeometryTraits::coordinate_type_t<bounding_volume_type>>
+        scene_bounding_box{};
+    expand(scene_bounding_box, bounds());
+
+    auto permute = Details::computeSpaceFillingCurvePermutation(
+        space, Details::PredicateIndexables<Predicates>{predicates},
+        Experimental::Morton32{}, scene_bounding_box);
+
+    Kokkos::Profiling::popRegion();
+
+    auto permuted_predicates = Experimental::attach_indices<int>(
+        Details::PermutedData<Predicates, decltype(permute)>{predicates,
+                                                             permute});
+    Details::traverse(space, *this,
+                      Details::AccessValues<decltype(permuted_predicates)>{
+                          permuted_predicates},
+                      wrapped_callback);
+  }
+  else
+  {
+    Details::Iota<MemorySpace> permute(predicates.size());
+    auto permuted_predicates = Experimental::attach_indices<int>(
+        Details::PermutedData<Predicates, decltype(permute)>{predicates,
+                                                             permute});
+
+    Details::traverse(space, *this,
+                      Details::AccessValues<decltype(permuted_predicates)>{
+                          permuted_predicates},
+                      wrapped_callback);
   }
 }
 
