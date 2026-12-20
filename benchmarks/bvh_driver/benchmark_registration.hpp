@@ -355,6 +355,41 @@ void BM_knn_search(benchmark::State &state, Spec const &spec)
 }
 
 template <typename ExecutionSpace, class TreeType>
+void BM_knn_2d_search(benchmark::State &state, Spec const &spec)
+{
+  using DeviceType =
+      Kokkos::Device<ExecutionSpace, typename TreeType::memory_space>;
+
+  ExecutionSpace exec_space;
+
+  auto index = makeTree<TreeType>(
+      exec_space,
+      constructPoints<DeviceType>(spec.n_values, spec.source_point_cloud_type));
+  auto const queries = makeNearestQueries<DeviceType>(
+      spec.n_values, spec.n_queries, spec.n_neighbors,
+      spec.target_point_cloud_type);
+
+  for (auto _ : state)
+  {
+    Kokkos::View<int **, DeviceType> indices("Benchmark::indices", 0, 0);
+
+    exec_space.fence();
+    auto const start = std::chrono::high_resolution_clock::now();
+
+    ArborX::query(index, exec_space, queries, indices,
+                  ArborX::Experimental::TraversalPolicy().setPredicateSorting(
+                      spec.sort_predicates));
+
+    exec_space.fence();
+    auto const end = std::chrono::high_resolution_clock::now();
+    std::chrono::duration<double> elapsed_seconds = end - start;
+    state.SetIterationTime(elapsed_seconds.count());
+  }
+  state.counters["rate"] = benchmark::Counter(
+      spec.n_queries, benchmark::Counter::kIsIterationInvariantRate);
+}
+
+template <typename ExecutionSpace, class TreeType>
 void BM_knn_callback_search(benchmark::State &state, Spec const &spec)
 {
   using DeviceType =
@@ -439,6 +474,19 @@ void register_benchmark_nearest_query_no_callback(
       spec.create_label_knn_search(description).c_str(),
       [=](benchmark::State &state) {
         BM_knn_search<ExecutionSpace, TreeType>(state, spec);
+      })
+      ->UseManualTime()
+      ->Unit(benchmark::kMicrosecond);
+}
+
+template <typename ExecutionSpace, typename TreeType>
+void register_benchmark_nearest2d_query_no_callback(
+    Spec const &spec, std::string const &description)
+{
+  benchmark::RegisterBenchmark(
+      spec.create_label_knn_search(description, "2d").c_str(),
+      [=](benchmark::State &state) {
+        BM_knn_2d_search<ExecutionSpace, TreeType>(state, spec);
       })
       ->UseManualTime()
       ->Unit(benchmark::kMicrosecond);

@@ -39,6 +39,9 @@ struct BenchmarkRegistration
     register_benchmark_nearest_query_no_callback<ExecutionSpace, TreeType>(
         spec, description);
     if constexpr (!is_boost_rtree_v<TreeType>)
+      register_benchmark_nearest2d_query_no_callback<ExecutionSpace, TreeType>(
+          spec, description);
+    if constexpr (!is_boost_rtree_v<TreeType>)
       register_benchmark_nearest_query_callback<ExecutionSpace, TreeType>(
           spec, description);
   }
