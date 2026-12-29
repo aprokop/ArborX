@@ -12,6 +12,8 @@ target_include_directories(ArborX_Benchmark_DBSCAN.exe PRIVATE ${CMAKE_CURRENT_S
 target_link_libraries(ArborX_Benchmark_DBSCAN.exe ArborX::ArborX Boost::program_options cluster_benchmark_helpers)
 add_test(NAME ArborX_Benchmark_DBSCAN COMMAND ArborX_Benchmark_DBSCAN.exe --ascii --filename=${input_file} --eps=1.4 --verify)
 
+add_test(NAME ArborX_Benchmark_DBSCAN_Streaming COMMAND ArborX_Benchmark_DBSCAN.exe --ascii --filename=${input_file} --eps=1.4 --core-min-size=3 --streaming-chunk-size=2 --verify)
+
 add_executable(ArborX_Benchmark_MST.exe mst.cpp)
 target_include_directories(ArborX_Benchmark_MST.exe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(ArborX_Benchmark_MST.exe ArborX::ArborX Boost::program_options cluster_benchmark_helpers)

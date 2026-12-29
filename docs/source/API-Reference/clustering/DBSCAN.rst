@@ -30,13 +30,18 @@ Defined in header `<ArborX_DBSCAN.hpp> <https://github.com/arborx/ArborX/blob/ma
 
    The following requirements must be satisfied.
 
-   * The memory space of ``Primitives`` must be accessible from
-     ``ExecutionSpace``.
    * A specialization of :cpp:struct:`AccessTraits` must match ``Primitives``
      as the template argument, and :cpp:func:`AccessTraits::get` must return a
      :doc:`point </API-Reference/Geometries%3A%3APoint>`.
-   * ``Labels`` must be a Kokkos view of an integral type, accessible from
-     ``ExecutionSpace``.
+   * Points and labels must normally be accessible from ``ExecutionSpace``.
+     With points in ``Kokkos::HostSpace`` and a device execution space, DBSCAN
+     automatically streams the computation. The label view must then be
+     host-accessible, and its integral type must accommodate the point IDs and
+     the noise label.
+
+   The streamed path uses the selected algorithm and partitions points in
+   Morton order. It estimates batch capacity from free device memory on CUDA
+   and HIP when available and uses an internal default on other backends.
 
    After the call, ``labels(i)`` is ``-1`` if the ``i``-th point is noise.
    Otherwise, it identifies the cluster the point belongs to: points of the same

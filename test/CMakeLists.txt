@@ -204,6 +204,7 @@ add_test(NAME ArborX_Test_DetailsCrsGraphWrapperImpl COMMAND ArborX_Test_Details
 add_executable(ArborX_Test_Clustering.exe
   tstDBSCAN.cpp
   tstDendrogram.cpp
+  tstStreamingFoF.cpp
   utf_main.cpp
 )
 target_link_libraries(ArborX_Test_Clustering.exe PRIVATE ArborX Boost::unit_test_framework Boost::dynamic_linking)

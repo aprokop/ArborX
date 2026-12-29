@@ -22,6 +22,7 @@
 #include <detail/ArborX_FDBSCANDenseBox.hpp>
 #include <detail/ArborX_HalfTraversal.hpp>
 #include <detail/ArborX_PredicateHelpers.hpp>
+#include <detail/ArborX_StreamingDBSCAN.hpp>
 #include <kokkos_ext/ArborX_KokkosExtAccessibilityTraits.hpp>
 #include <kokkos_ext/ArborX_KokkosExtStdAlgorithms.hpp>
 #include <misc/ArborX_SortUtils.hpp>
@@ -35,14 +36,6 @@ namespace ArborX
 namespace Details
 {
 
-// All points are marked as if they were core points minpts = 2 case.
-// Obviously, this is not true. However, in the algorithms it is used only for
-// pairs of points within the distance eps, in which case it is correct.
-struct CCSCorePoints
-{
-  KOKKOS_FUNCTION bool operator()(int) const { return true; }
-};
-
 template <typename MemorySpace>
 struct DBSCANCorePoints
 {
@@ -52,23 +45,6 @@ struct DBSCANCorePoints
   KOKKOS_FUNCTION bool operator()(int const i) const
   {
     return _num_neigh(i) >= _core_min_size;
-  }
-};
-
-template <typename Coordinate>
-struct WithinRadiusGetter
-{
-  Coordinate _r;
-
-  template <typename Point, typename Index>
-  KOKKOS_FUNCTION auto
-  operator()(PairValueIndex<Point, Index> const &pair) const
-  {
-    static_assert(GeometryTraits::is_point_v<Point>);
-
-    constexpr int DIM = GeometryTraits::dimension_v<Point>;
-    return intersects(
-        Sphere{convert<::ArborX::Point<DIM, Coordinate>>(pair.value), _r});
   }
 };
 
@@ -215,11 +191,14 @@ struct Parameters
 };
 } // namespace DBSCAN
 
+namespace Details
+{
+
 template <typename ExecutionSpace, typename Primitives, typename Labels>
-  requires(!std::same_as<Labels, DBSCAN::Parameters>)
-void dbscan(ExecutionSpace const &exec_space, Primitives const &primitives,
-            double user_eps, int core_min_size, Labels &labels,
-            DBSCAN::Parameters const &parameters = DBSCAN::Parameters())
+void dbscanInCore(ExecutionSpace const &exec_space,
+                  Primitives const &primitives, double user_eps,
+                  int core_min_size, Labels &labels,
+                  DBSCAN::Parameters const &parameters)
 {
   Kokkos::Profiling::ScopedRegion guard("ArborX::DBSCAN");
 
@@ -288,13 +267,9 @@ void dbscan(ExecutionSpace const &exec_space, Primitives const &primitives,
     if (is_special_case)
     {
       // Perform the queries and build clusters through callback
-      using CorePoints = Details::CCSCorePoints;
       Kokkos::Profiling::pushRegion("ArborX::DBSCAN::clusters::query");
       // For the special case, there's no difference between DBSCAN and DBSCAN*
-      Details::HalfTraversal(
-          exec_space, bvh,
-          Details::FDBSCANCallback<UnionFind, CorePoints>{labels, CorePoints{}},
-          Details::WithinRadiusGetter<Coordinate>{eps});
+      Details::connectFriendsOfFriends(exec_space, bvh, UnionFind{labels}, eps);
       Kokkos::Profiling::popRegion();
     }
     else
@@ -521,6 +496,34 @@ void dbscan(ExecutionSpace const &exec_space, Primitives const &primitives,
           labels(i) = -1;
       });
   Kokkos::Profiling::popRegion();
+}
+
+} // namespace Details
+
+template <typename ExecutionSpace, typename Primitives, typename Labels>
+  requires(!std::same_as<Labels, DBSCAN::Parameters>)
+void dbscan(ExecutionSpace const &exec_space, Primitives const &primitives,
+            double user_eps, int core_min_size, Labels &labels,
+            DBSCAN::Parameters const &parameters = DBSCAN::Parameters())
+{
+  using Input = Details::AccessValues<Primitives>;
+  using InputMemorySpace = typename Input::memory_space;
+  if constexpr (std::is_same_v<InputMemorySpace, Kokkos::HostSpace> &&
+                !std::is_same_v<typename ExecutionSpace::memory_space,
+                                Kokkos::HostSpace>)
+  {
+    using Point = typename Input::value_type;
+    Details::StreamingDBSCAN::Parameters streaming;
+    if (auto const free_bytes = Details::streamingDBSCANFreeMemory(exec_space))
+      streaming.max_points_per_chunk =
+          Details::streamingDBSCANChunkCapacity<Point>(*free_bytes);
+    Details::streamingDBSCAN(exec_space, primitives, user_eps, core_min_size,
+                             parameters._algorithm == DBSCAN::Algorithm::DBSCAN,
+                             labels, streaming);
+  }
+  else
+    Details::dbscanInCore(exec_space, primitives, user_eps, core_min_size,
+                          labels, parameters);
 }
 
 template <typename ExecutionSpace, typename Primitives, typename Coordinate>

@@ -12,7 +12,10 @@
 #ifndef ARBORX_DETAILSFDBSCAN_HPP
 #define ARBORX_DETAILSFDBSCAN_HPP
 
+#include <ArborX_Sphere.hpp>
+#include <algorithms/ArborX_Convert.hpp>
 #include <detail/ArborX_Callbacks.hpp>
+#include <detail/ArborX_HalfTraversal.hpp>
 #include <detail/ArborX_PairValueIndex.hpp>
 #include <detail/ArborX_Predicates.hpp>
 #include <detail/ArborX_UnionFind.hpp>
@@ -21,6 +24,31 @@
 
 namespace ArborX::Details
 {
+
+// All points are marked as if they were core points minpts = 2 case.
+// Obviously, this is not true. However, in the algorithms it is used only for
+// pairs of points within the distance eps, in which case it is correct.
+struct CCSCorePoints
+{
+  KOKKOS_FUNCTION bool operator()(int) const { return true; }
+};
+
+template <typename Coordinate>
+struct WithinRadiusGetter
+{
+  Coordinate _r;
+
+  template <typename Point, typename Index>
+  KOKKOS_FUNCTION auto
+  operator()(PairValueIndex<Point, Index> const &pair) const
+  {
+    static_assert(GeometryTraits::is_point_v<Point>);
+
+    constexpr int DIM = GeometryTraits::dimension_v<Point>;
+    return intersects(
+        Sphere{convert<::ArborX::Point<DIM, Coordinate>>(pair.value), _r});
+  }
+};
 
 struct DBSCANTag
 {};
@@ -58,18 +86,18 @@ struct FDBSCANCallback
   operator()(PairValueIndex<Value, Index> const &value1,
              PairValueIndex<Value, Index> const &value2) const
   {
-    int i = value1.index;
-    int j = value2.index;
+    return (*this)(value1.index, value2.index);
+  }
 
+  KOKKOS_FUNCTION auto operator()(int i, int j, bool attach_border = true) const
+  {
     bool const is_border_point = !_is_core_point(i);
     bool const neighbor_is_core_point = _is_core_point(j);
 
-    if constexpr (std::is_same_v<Tag, DBSCANStarTag>)
-    {
-      // Border points do not participate in merging in DBSCAN*
-      if (is_border_point || !neighbor_is_core_point)
-        return ArborX::CallbackTreeTraversalControl::early_exit;
-    }
+    bool const ignore_border =
+        !attach_border || std::is_same_v<Tag, DBSCANStarTag>;
+    if (ignore_border && (is_border_point || !neighbor_is_core_point))
+      return ArborX::CallbackTreeTraversalControl::early_exit;
 
     if (is_border_point)
     {
@@ -108,6 +136,16 @@ struct FDBSCANCallback
     return ArborX::CallbackTreeTraversalControl::normal_continuation;
   }
 };
+
+template <typename ExecutionSpace, typename BVH, typename UnionFind,
+          typename Coordinate>
+void connectFriendsOfFriends(ExecutionSpace const &space, BVH const &bvh,
+                             UnionFind const &union_find, Coordinate eps)
+{
+  HalfTraversal(space, bvh,
+                FDBSCANCallback<UnionFind, CCSCorePoints>{union_find, {}},
+                WithinRadiusGetter<Coordinate>{eps});
+}
 
 } // namespace ArborX::Details
 

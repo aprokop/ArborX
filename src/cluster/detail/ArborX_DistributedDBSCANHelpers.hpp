@@ -15,12 +15,10 @@
 #include <ArborX_Box.hpp>
 #include <ArborX_LinearBVH.hpp>
 #include <algorithms/ArborX_Distance.hpp>
+#include <detail/ArborX_DBSCANMerge.hpp>
 #include <detail/ArborX_Distributor.hpp>
 #include <detail/ArborX_Predicates.hpp>
 #include <detail/ArborX_TreeConstruction.hpp>
-#include <detail/ArborX_UnionFind.hpp>
-#include <kokkos_ext/ArborX_KokkosExtKernelStdAlgorithms.hpp>
-#include <kokkos_ext/ArborX_KokkosExtStdAlgorithms.hpp>
 #include <kokkos_ext/ArborX_KokkosExtViewHelpers.hpp>
 #include <misc/ArborX_SortUtils.hpp>
 
@@ -426,34 +424,6 @@ void communicateNeighborDataBack(MPI_Comm comm, ExecutionSpace space,
   }
 }
 
-struct MergePair
-{
-  long long from;
-  long long to;
-
-private:
-  // performs lexicographical comparison by comparing first the weights and then
-  // the unordered pair of vertices
-  friend KOKKOS_FUNCTION constexpr bool operator<(MergePair const &lhs,
-                                                  MergePair const &rhs)
-  {
-    if (lhs.from < rhs.from)
-      return true;
-    if (lhs.from == rhs.from)
-      return lhs.to < rhs.to;
-    return false;
-  }
-  friend KOKKOS_FUNCTION constexpr bool operator==(MergePair const &lhs,
-                                                   MergePair const &rhs)
-  {
-    return lhs.from == rhs.from && lhs.to == rhs.to;
-  }
-  friend std::ostream &operator<<(std::ostream &os, MergePair const &mp)
-  {
-    return os << "{" << mp.from << " -> " << mp.to << "}";
-  }
-};
-
 template <typename ExecutionSpace, typename CorePoints, typename Labels,
           typename GhostOffsets, typename GhostIds, typename GhostLabels,
           typename MergePairs>
@@ -539,93 +509,6 @@ void computeMergePairs(ExecutionSpace const &space, CorePoints const &is_core,
   Kokkos::resize(space, merge_pairs, num_merge_pairs);
 }
 
-template <typename ExecutionSpace, typename MergePairs>
-void sortAndFilterMergePairs(ExecutionSpace const &space,
-                             MergePairs &merge_pairs)
-{
-  std::string prefix = "ArborX::DistributedDBSCAN::sortAndFilterMergePairs";
-  Kokkos::Profiling::ScopedRegion guard(prefix);
-  prefix += "::";
-
-  auto const n = merge_pairs.size();
-  if (n == 0)
-    return;
-
-  if ((long long)n > (long long)std::numeric_limits<int>::max() / 2)
-    Kokkos::abort("Too many merge pairs to sort/filter");
-
-  using MemorySpace = typename MergePairs::memory_space;
-  using Labels = Kokkos::View<int *, MemorySpace>;
-  using Indices = Kokkos::View<long long *, MemorySpace>;
-
-  int const num_merge_pairs = merge_pairs.size();
-  Indices vertices(Kokkos::view_alloc(space, Kokkos::WithoutInitializing,
-                                      prefix + "vertices"),
-                   2 * num_merge_pairs);
-  Kokkos::parallel_for(
-      prefix + "collect_vertices",
-      Kokkos::RangePolicy(space, 0, num_merge_pairs), KOKKOS_LAMBDA(int i) {
-        vertices(2 * i) = merge_pairs(i).from;
-        vertices(2 * i + 1) = merge_pairs(i).to;
-      });
-  Kokkos::sort(space, vertices);
-
-  auto unique_vertices =
-      KokkosExt::cloneWithoutInitializingNorCopying(space, vertices);
-  int num_unique_vertices;
-  Kokkos::parallel_scan(
-      prefix + "unique_vertices",
-      Kokkos::RangePolicy(space, 0, vertices.size()),
-      KOKKOS_LAMBDA(int i, int &update, bool is_final) {
-        if (i > 0 && vertices(i) == vertices(i - 1))
-          return;
-        if (is_final)
-          unique_vertices(update) = vertices(i);
-        ++update;
-      },
-      num_unique_vertices);
-  Kokkos::resize(space, unique_vertices, num_unique_vertices);
-
-  Labels labels(
-      Kokkos::view_alloc(space, Kokkos::WithoutInitializing, prefix + "labels"),
-      num_unique_vertices);
-  KokkosExt::iota(space, labels);
-  UnionFind<Labels> union_find(labels);
-
-  Kokkos::parallel_for(
-      prefix + "union_merge_pairs",
-      Kokkos::RangePolicy(space, 0, num_merge_pairs), KOKKOS_LAMBDA(int i) {
-        auto lower_bound = [&v = unique_vertices](long long x) {
-          return KokkosExt::lower_bound(v.data(), v.data() + v.size(), x) -
-                 v.data();
-        };
-        union_find.merge(lower_bound(merge_pairs(i).from),
-                         lower_bound(merge_pairs(i).to));
-      });
-
-  // Emit a star for each component. Since unique_vertices is sorted, the
-  // representative has the smallest label and the resulting pairs are already
-  // sorted by their unique "from" labels, as required by relabel().
-  auto new_merge_pairs =
-      KokkosExt::cloneWithoutInitializingNorCopying(space, merge_pairs);
-  int num_new_merge_pairs;
-  Kokkos::parallel_scan(
-      prefix + "emit_component_stars",
-      Kokkos::RangePolicy(space, 0, num_unique_vertices),
-      KOKKOS_LAMBDA(int i, int &update, bool is_final) {
-        int representative = union_find.representative(i);
-        if (representative == i)
-          return;
-        if (is_final)
-          new_merge_pairs(update) = {unique_vertices(i),
-                                     unique_vertices(representative)};
-        ++update;
-      },
-      num_new_merge_pairs);
-  Kokkos::resize(space, new_merge_pairs, num_new_merge_pairs);
-  merge_pairs = new_merge_pairs;
-}
-
 template <typename ExecutionSpace, typename Pairs>
 void communicateMergePairs(MPI_Comm comm, ExecutionSpace const &space,
                            Pairs const &local_merge_pairs,
@@ -683,53 +566,6 @@ void communicateMergePairs(MPI_Comm comm, ExecutionSpace const &space,
   Kokkos::deep_copy(space, global_merge_pairs, global_merge_pairs_host);
   space.fence(prefix + " (host staging buffer must outlive the copy)");
 #endif
-}
-
-template <typename ExecutionSpace, typename MergePairs, typename Labels>
-void relabel(ExecutionSpace const &space, MergePairs const &merge_pairs,
-             Labels &labels)
-{
-  std::string prefix = "ArborX::DistributedDBSCAN::relabel";
-  Kokkos::Profiling::ScopedRegion guard(prefix);
-  prefix += "::";
-
-  using MemorySpace = typename Labels::memory_space;
-
-  int const num_merge_pairs = merge_pairs.size();
-
-  // unzip
-  Kokkos::View<long long *, MemorySpace> from(
-      Kokkos::view_alloc(space, Kokkos::WithoutInitializing, prefix + "from"),
-      num_merge_pairs);
-  Kokkos::View<long long *, MemorySpace> to(
-      Kokkos::view_alloc(space, Kokkos::WithoutInitializing, prefix + "to"),
-      num_merge_pairs);
-  Kokkos::parallel_for(
-      prefix + "unzip", Kokkos::RangePolicy(space, 0, num_merge_pairs),
-      KOKKOS_LAMBDA(int i) {
-        from(i) = merge_pairs(i).from;
-        to(i) = merge_pairs(i).to;
-      });
-
-  Kokkos::parallel_for(
-      prefix + "relabel", Kokkos::RangePolicy(space, 0, labels.size()),
-      KOKKOS_LAMBDA(int i) {
-        auto label = labels(i);
-        int pos = num_merge_pairs;
-        while (true)
-        {
-          int next = KokkosExt::lower_bound(
-                         from.data(), from.data() + num_merge_pairs, label) -
-                     from.data();
-          if (next == num_merge_pairs || from(next) != label)
-            break;
-
-          pos = next;
-          label = to(pos);
-        }
-        if (pos != num_merge_pairs)
-          labels(i) = label;
-      });
 }
 
 } // namespace ArborX::Details

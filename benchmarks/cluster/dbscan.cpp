@@ -20,9 +20,10 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <vector>
 
-#include "data.hpp"
+#include "data_timpl.hpp"
 #include "parameters.hpp"
 #include "print_timers.hpp"
 
@@ -80,12 +81,13 @@ std::pair<int, int> countClusters(ExecutionSpace const &space,
 
 template <typename ExecutionSpace, typename Primitives>
 bool run_dbscan(ExecutionSpace const &exec_space, Primitives const &primitives,
-                ArborXBenchmark::Parameters const &params)
+                ArborXBenchmark::Parameters const &params,
+                int streaming_chunk_size)
 {
   using MemorySpace = typename Primitives::memory_space;
 
   bool timer_hooks_set_up = false;
-  if (params.verbose)
+  if (params.verbose && streaming_chunk_size == 0)
   {
     timer_hooks_set_up = ArborXBenchmark::try_set_timer_hooks();
     if (!timer_hooks_set_up)
@@ -111,16 +113,48 @@ bool run_dbscan(ExecutionSpace const &exec_space, Primitives const &primitives,
   exec_space.fence();
   Kokkos::Profiling::pushRegion("ArborX::DBSCAN::total");
 
+  ArborX::Details::StreamingDBSCAN::Statistics streaming_stats;
   Kokkos::View<int *, MemorySpace> labels("Example::labels", 0);
-  ArborX::dbscan<ExecutionSpace>(exec_space, primitives, params.eps,
-                                 params.core_min_size, labels, dbscan_params);
+  if constexpr (std::is_same_v<MemorySpace, Kokkos::HostSpace>)
+    if (streaming_chunk_size > 0)
+      ArborX::Details::streamingDBSCAN(
+          exec_space, primitives, params.eps, params.core_min_size,
+          algorithm == Algorithm::DBSCAN, labels,
+          {static_cast<std::size_t>(streaming_chunk_size)}, &streaming_stats);
+  if (streaming_chunk_size == 0)
+    ArborX::dbscan(exec_space, primitives, params.eps, params.core_min_size,
+                   labels, dbscan_params);
 
   exec_space.fence();
   Kokkos::Profiling::popRegion();
 
-  auto [num_clusters, num_cluster_points] = countClusters(exec_space, labels);
+  auto const label_space = [&] {
+    if constexpr (std::is_same_v<MemorySpace, Kokkos::HostSpace> &&
+                  !std::is_same_v<typename ExecutionSpace::memory_space,
+                                  Kokkos::HostSpace>)
+      return Kokkos::DefaultHostExecutionSpace{};
+    else
+      return exec_space;
+  }();
+  auto [num_clusters, num_cluster_points] = countClusters(label_space, labels);
 
-  if (timer_hooks_set_up)
+  if (streaming_chunk_size > 0)
+  {
+    printf("chunks              : %zu\n", streaming_stats.num_chunks);
+    printf("candidate pairs     : %zu\n", streaming_stats.num_candidate_pairs);
+    printf("staged points       : %zu\n", streaming_stats.num_staged_points);
+    printf("peak staged points  : %zu\n", streaming_stats.max_staged_points);
+    printf("-- partition        : %10.3f\n", streaming_stats.partition_seconds);
+    printf("-- cluster          : %10.3f\n",
+           streaming_stats.clustering_seconds);
+    printf("-- reconcile        : %10.3f\n",
+           streaming_stats.reconciliation_seconds);
+    printf("total time          : %10.3f\n",
+           streaming_stats.partition_seconds +
+               streaming_stats.clustering_seconds +
+               streaming_stats.reconciliation_seconds);
+  }
+  else if (timer_hooks_set_up)
   {
     bool const is_special_case = (params.core_min_size == 2);
 
@@ -154,7 +188,7 @@ bool run_dbscan(ExecutionSpace const &exec_space, Primitives const &primitives,
   if (params.verify)
   {
     success =
-        ArborX::Details::verifyDBSCAN(exec_space, primitives, params.eps,
+        ArborX::Details::verifyDBSCAN(label_space, primitives, params.eps,
                                       params.core_min_size, labels, algorithm);
     printf("Verification %s\n", (success ? "passed" : "failed"));
   }
@@ -200,6 +234,7 @@ int main(int argc, char *argv[])
 
   bpo::options_description desc("Allowed options");
   bool ascii;
+  int streaming_chunk_size = 0;
   std::string precision;
   // clang-format off
   desc.add_options()
@@ -216,6 +251,7 @@ int main(int argc, char *argv[])
       ( "n,n", bpo::value<int>(&params.n)->default_value(10), "number of points to generate" )
       ( "precision,p", bpo::value<std::string>(&precision)->default_value("float"), "data precision" )
       ( "samples,s", bpo::value<int>(&params.num_samples)->default_value(-1), "number of samples" )
+      ( "streaming-chunk-size", bpo::value<int>(&streaming_chunk_size), "enable streaming with at most this many points per chunk (up to two chunks staged)" )
       ( "variable-density", bpo::bool_switch(&params.variable_density), "type of cluster density to generate" )
       ( "verbose,v", bpo::bool_switch(&params.verbose), "verbose")
       ( "verify", bpo::bool_switch(&params.verify), "verify connected components")
@@ -261,6 +297,14 @@ int main(int argc, char *argv[])
               << "\n";
     return 4;
   }
+  if (vm.count("streaming-chunk-size") &&
+      (streaming_chunk_size < 1 ||
+       streaming_chunk_size > std::numeric_limits<int>::max() / 4))
+  {
+    std::cerr << "Streaming chunk size must be between 1 and "
+              << std::numeric_limits<int>::max() / 4 << '\n';
+    return EXIT_FAILURE;
+  }
 
   // Print out the runtime parameters
   printf("eps               : %f\n", params.eps);
@@ -268,7 +312,11 @@ int main(int argc, char *argv[])
   if (!params.filename_labels.empty())
     printf("filename [labels] : %s [binary]\n", params.filename_labels.c_str());
   printf("algorithm         : %s\n", params.algorithm.c_str());
-  printf("implementation    : %s\n", params.implementation.c_str());
+  printf("implementation    : %s\n", streaming_chunk_size > 0
+                                         ? "streaming (Morton)"
+                                         : params.implementation.c_str());
+  if (streaming_chunk_size > 0)
+    printf("points per chunk  : %d\n", streaming_chunk_size);
   printf("precision         : %s\n", precision.c_str());
   printf("verify            : %s\n", (params.verify ? "true" : "false"));
   printf("verbose           : %s\n", (params.verbose ? "true" : "false"));
@@ -281,9 +329,13 @@ int main(int argc, char *argv[])
            : ArborXBenchmark::getDataDimension(params.filename, params.binary));
 #define SWITCH_DIM(DIM, TYPE)                                                  \
   case DIM:                                                                    \
-    success = run_dbscan(                                                      \
-        exec_space, ArborXBenchmark::loadData<DIM, TYPE, MemorySpace>(params), \
-        params);                                                               \
+    success =                                                                  \
+        streaming_chunk_size > 0                                               \
+            ? run_dbscan(exec_space,                                           \
+                         loadData<DIM, TYPE, Kokkos::HostSpace>(params),       \
+                         params, streaming_chunk_size)                         \
+            : run_dbscan(exec_space, loadData<DIM, TYPE, MemorySpace>(params), \
+                         params, 0);                                           \
     break
   bool success = true;
   if (precision == "float")
